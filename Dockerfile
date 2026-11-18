@@ -6,12 +6,9 @@ RUN apk add --no-cache gcc musl-dev
 
 WORKDIR /build
 
-# Copy and download modules
-COPY go.mod go.sum ./
-RUN go mod download
-
-# Copy source code (this includes the embedded public frontend assets)
+# Copy source code (including third_party replace modules and embedded public assets)
 COPY ./ ./
+RUN go mod download
 
 # Build the binary
 ARG TARGETARCH

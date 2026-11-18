@@ -37,8 +37,11 @@ FreeGFW یک سیستم مدیریت سرویس پروکسی با کارایی �
 | **NaiveProxy** | NaiveProxy | HTTPS | TLS |
 | **VMess+AEAD+TCP+TLS** | VMess | TCP | TLS سنتی |
 | **VMess+AEAD+WS+TLS** | VMess | WebSocket | TLS سنتی |
+| **VLESS+WS+TLS (Cloudflare)** | VLESS | WebSocket | TLS سنتی (CF CDN) |
 | **VMess+AEAD+TCP** | VMess | TCP | AEAD |
 | **Shadowsocks (AES-256-GCM)** | Shadowsocks| TCP | AES-256-GCM |
+
+با قالب Cloudflare، گزینهٔ اتصال مستقیم IPv6 در پنل می‌تواند یک ورودی REALITY/Vision اضافه کند. این گزینه پیش‌فرض خاموش است. پیش از فعال‌سازی، یک نشانی عمومی IPv6 به سرور اختصاص دهید و TCP 24443 را روی آن مجاز کنید. بعد از به‌روزرسانی همان اشتراک در Clash Verge یا Mihomo، اتصال سالم IPv6 اولویت دارد و در صورت قطع به Cloudflare برمی‌گردد. غیرفعال‌سازی، نشانی اشتراک و کاربران را تغییر نمی‌دهد. اعمال تنظیمات هستهٔ پراکسی را موقتاً راه‌اندازی مجدد می‌کند.
 
 ## 🚀 شروع سریع
 

@@ -37,8 +37,11 @@ FreeGFW 的目标是提供一个简单易用、功能强大的代理服务管理
 | **NaiveProxy** | NaiveProxy | HTTPS | TLS |
 | **VMess+AEAD+TCP+TLS** | VMess | TCP | 传统 TLS |
 | **VMess+AEAD+WS+TLS** | VMess | WebSocket | 传统 TLS |
+| **VLESS+WS+TLS (Cloudflare)** | VLESS | WebSocket | 传统 TLS (CF CDN) |
 | **VMess+AEAD+TCP** | VMess | TCP | AEAD |
 | **Shadowsocks (AES-256-GCM)** | Shadowsocks| TCP | AES-256-GCM |
+
+使用 Cloudflare 模板时，面板「IPv6 直连」可附加一个 REALITY/Vision 入站，默认关闭。启用前须给服务器配置公网 IPv6，并允许该地址的 TCP 24443。Clash Verge / Mihomo 刷新原订阅后会优先选择健康的 IPv6 线路，不可用时回退到 Cloudflare。关闭开关可保留原订阅和用户，仅移除直连线路。应用设置时会短暂重启代理核心。
 
 ## 🚀 快速开始
 

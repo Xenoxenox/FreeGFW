@@ -37,8 +37,11 @@ The system comes with the following out-of-the-box configuration templates to me
 | **NaiveProxy** | NaiveProxy | HTTPS | TLS |
 | **VMess+AEAD+TCP+TLS** | VMess | TCP | Traditional TLS |
 | **VMess+AEAD+WS+TLS** | VMess | WebSocket | Traditional TLS |
+| **VLESS+WS+TLS (Cloudflare)** | VLESS | WebSocket | Traditional TLS (CF CDN) |
 | **VMess+AEAD+TCP** | VMess | TCP | AEAD |
 | **Shadowsocks (AES-256-GCM)** | Shadowsocks| TCP | AES-256-GCM |
+
+With the Cloudflare template, the panel's IPv6 Direct setting adds an optional REALITY/Vision listener. It is off by default. Before enabling it, assign a public IPv6 address to the server and allow TCP 24443 on that address. After refreshing the same subscription, Clash Verge / Mihomo prefers healthy IPv6 and falls back to Cloudflare. Disabling the listener keeps the subscription URL and users unchanged. Applying the setting briefly restarts the proxy core.
 
 ## 🚀 Quick Start
 

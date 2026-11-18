@@ -44,6 +44,7 @@ const useApi = () => {
         if (result?.error) {
           const error = new Error(result?.error)
           error.status = response.status
+          error.restored = result.restored
           throw error
         }
         throw new Error('未知错误');

@@ -8,9 +8,11 @@ import (
 
 	"freegfw/database"
 	"freegfw/models"
+
+	"gorm.io/gorm"
 )
 
-func (c *CoreService) refreshSingbox(server map[string]interface{}, templateName string) error {
+func (c *CoreService) refreshSingbox(db *gorm.DB, server map[string]interface{}, tmpl *TemplateConfig) error {
 	// Existing Logic
 	delete(server, "flow")
 
@@ -23,7 +25,10 @@ func (c *CoreService) refreshSingbox(server map[string]interface{}, templateName
 		}
 	}
 
-	users, _ := BuildUsers(templateName)
+	users, err := buildUsers(db, tmpl)
+	if err != nil {
+		return err
+	}
 	c.UserLimits = make(map[string]uint64)
 	for _, u := range users {
 		var limit uint64
@@ -59,13 +64,15 @@ func (c *CoreService) refreshSingbox(server map[string]interface{}, templateName
 			}
 		}
 	}
-
-	tls, _ := BuildServerTLS(templateName)
+	tls, err := buildServerTLS(db, tmpl)
+	if err != nil {
+		return err
+	}
 
 	// Set timeouts to prevent Goroutine leaks
 	server["tcp_fast_open"] = true
 	server["udp_timeout"] = "5m"
-	
+
 	server["users"] = users
 	if tls != nil {
 		if serverTls, ok := server["tls"].(map[string]interface{}); ok {
@@ -77,8 +84,10 @@ func (c *CoreService) refreshSingbox(server map[string]interface{}, templateName
 
 	outbounds := []map[string]interface{}{}
 	var warpEnabledSetting models.Setting
-	database.DB.Where("key = ?", "warp_enabled").Limit(1).Find(&warpEnabledSetting)
-	
+	if err := db.Where("key = ?", "warp_enabled").Limit(1).Find(&warpEnabledSetting).Error; err != nil {
+		return err
+	}
+
 	warpEnabled := false
 	if len(warpEnabledSetting.Value) > 0 {
 		json.Unmarshal(warpEnabledSetting.Value, &warpEnabled)
@@ -87,8 +96,10 @@ func (c *CoreService) refreshSingbox(server map[string]interface{}, templateName
 	if warpEnabled {
 		var warpAccountSetting models.Setting
 		var warpAccount *WarpAccount
-		
-		database.DB.Where("key = ?", "warp_account").Limit(1).Find(&warpAccountSetting)
+
+		if err := db.Where("key = ?", "warp_account").Limit(1).Find(&warpAccountSetting).Error; err != nil {
+			return err
+		}
 		if len(warpAccountSetting.Value) > 0 {
 			var acc WarpAccount
 			if err := json.Unmarshal(warpAccountSetting.Value, &acc); err == nil {
@@ -97,35 +108,20 @@ func (c *CoreService) refreshSingbox(server map[string]interface{}, templateName
 		}
 
 		if warpAccount == nil || warpAccount.PrivateKey == "" {
-			// Auto register
-			log.Println("Auto-registering Cloudflare WARP account...")
-			acc, err := RegisterWarp()
-			if err != nil {
-				log.Println("Failed to register warp:", err)
-				// fallback to direct
-				outbounds = append(outbounds, map[string]interface{}{"type": "direct", "tag": "direct"})
-			} else {
-				warpAccount = acc
-				accBytes, _ := json.Marshal(acc)
-				if warpAccountSetting.Key == "" {
-					warpAccountSetting.Key = "warp_account"
-				}
-				warpAccountSetting.Value = accBytes
-				database.DB.Save(&warpAccountSetting)
-			}
+			outbounds = append(outbounds, map[string]interface{}{"type": "direct", "tag": "direct"})
 		}
 
 		if warpAccount != nil && warpAccount.PrivateKey != "" {
 			outbounds = append(outbounds, map[string]interface{}{
-				"type": "wireguard",
-				"tag": "direct", // keep tag direct because inbounds route to "direct"
-				"server": "engage.cloudflareclient.com",
-				"server_port": 2408,
-				"local_address": []string{warpAccount.LocalAddressV4, warpAccount.LocalAddressV6},
-				"private_key": warpAccount.PrivateKey,
+				"type":            "wireguard",
+				"tag":             "direct", // keep tag direct because inbounds route to "direct"
+				"server":          "engage.cloudflareclient.com",
+				"server_port":     2408,
+				"local_address":   []string{warpAccount.LocalAddressV4, warpAccount.LocalAddressV6},
+				"private_key":     warpAccount.PrivateKey,
 				"peer_public_key": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=", // Default WARP peer public key
-				"reserved": warpAccount.Reserved,
-				"mtu": 1280,
+				"reserved":        warpAccount.Reserved,
+				"mtu":             1280,
 				"domain_strategy": "prefer_ipv4",
 			})
 		}
@@ -135,7 +131,7 @@ func (c *CoreService) refreshSingbox(server map[string]interface{}, templateName
 	}
 
 	config := map[string]interface{}{
-		"inbounds": []map[string]interface{}{server},
+		"inbounds":  []map[string]interface{}{server},
 		"outbounds": outbounds,
 		"experimental": map[string]interface{}{
 			"clash_api": map[string]interface{}{
@@ -144,19 +140,11 @@ func (c *CoreService) refreshSingbox(server map[string]interface{}, templateName
 		},
 	}
 
-	data, _ := json.MarshalIndent(config, "", "  ")
-	c.ConfigContent = data
-
-	if c.tracker != nil {
-		c.tracker.UpdateLimits(c.UserLimits)
-	}
-
-	return nil
+	c.ConfigContent, err = json.MarshalIndent(config, "", "  ")
+	return err
 }
 
 func monitorSingboxLoop() {
-
-
 
 	// Map connection ID to usage {Up, Down}
 	connStats := make(map[string]struct{ Up, Down uint64 })
@@ -165,21 +153,11 @@ func monitorSingboxLoop() {
 	var flushCounter int
 
 	for {
-		if coreInstance != nil && coreInstance.CurrentEngine != "singbox" {
+		coreInstance.mu.Lock()
+		currentInstance, tm := coreInstance.instance, coreInstance.TrafficManager
+		coreInstance.mu.Unlock()
+		if currentInstance == nil || tm == nil {
 			return
-		}
-		if coreInstance == nil || coreInstance.instance == nil {
-			time.Sleep(1 * time.Second)
-			continue
-		}
-
-		// Capture current instance to detect restarts
-		currentInstance := coreInstance.instance
-
-		tm := coreInstance.TrafficManager
-		if tm == nil {
-			time.Sleep(1 * time.Second)
-			continue
 		}
 
 		// Initialize last values
@@ -189,7 +167,10 @@ func monitorSingboxLoop() {
 		ticker := time.NewTicker(1 * time.Second)
 
 		for range ticker.C {
-			if coreInstance.instance != currentInstance {
+			coreInstance.mu.Lock()
+			unchanged := coreInstance.instance == currentInstance
+			coreInstance.mu.Unlock()
+			if !unchanged {
 				break
 			}
 
@@ -237,7 +218,7 @@ func monitorSingboxLoop() {
 				if len(snapshot.Connections) > 8000 {
 					log.Printf("[Watchdog] High connection count (%d) detected, possible leak. Restarting engine...\n", len(snapshot.Connections))
 					go func() {
-						coreInstance.Restart()
+						_ = coreInstance.Reload()
 					}()
 					return // Exit current loop
 				}

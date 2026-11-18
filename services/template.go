@@ -23,6 +23,8 @@ import (
 	"freegfw/database"
 	"freegfw/models"
 	"freegfw/utils"
+
+	"gorm.io/gorm"
 )
 
 type TemplateInfo struct {
@@ -171,9 +173,15 @@ func GetTemplates() ([]TemplateInfo, error) {
 	return list, nil
 }
 
+// LoadTemplate loads the named database preset and returns its decoded configuration.
+// It returns database or JSON errors when the name is missing or content is invalid.
 func LoadTemplate(name string) (*TemplateConfig, error) {
+	return loadTemplate(database.DB, name)
+}
+
+func loadTemplate(db *gorm.DB, name string) (*TemplateConfig, error) {
 	var tmpl models.Template
-	if err := database.DB.Where("slug = ?", name).First(&tmpl).Error; err != nil {
+	if err := db.Where("slug = ?", name).First(&tmpl).Error; err != nil {
 		return nil, err
 	}
 	var t TemplateConfig
@@ -275,17 +283,27 @@ func saveSetting(key string, val []byte) {
 	database.DB.Save(&s)
 }
 
+// BuildUsers returns local and successfully synchronized users for templateName.
+// It returns template, database, or malformed synchronized-user errors.
 func BuildUsers(templateName string) ([]map[string]interface{}, error) {
 	tmpl, err := LoadTemplate(templateName)
 	if err != nil {
 		return nil, err
 	}
+	return buildUsers(database.DB, tmpl)
+}
+
+func buildUsers(db *gorm.DB, tmpl *TemplateConfig) ([]map[string]interface{}, error) {
 
 	var users []models.User
-	database.DB.Find(&users)
+	if err := db.Find(&users).Error; err != nil {
+		return nil, err
+	}
 
 	var links []models.Link
-	database.DB.Where("last_sync_status = ?", "success").Find(&links)
+	if err := db.Where("last_sync_status = ?", "success").Find(&links).Error; err != nil {
+		return nil, err
+	}
 
 	serverType, _ := tmpl.Server["type"].(string)
 
@@ -334,7 +352,9 @@ func BuildUsers(templateName string) ([]map[string]interface{}, error) {
 	// 2. 处理通过 Link 同步过来的远程节点用户
 	for _, l := range links {
 		var lUsers []string
-		json.Unmarshal(l.Users, &lUsers)
+		if err := json.Unmarshal(l.Users, &lUsers); err != nil {
+			return nil, fmt.Errorf("%w: invalid synchronized user data", InvalidConfig)
+		}
 		for _, uid := range lUsers {
 			// 同步来的用户没有独立的 Limit 配置，全字段沿用 uid
 			res = append(res, buildUserMap(uid, uid, uid, nil))

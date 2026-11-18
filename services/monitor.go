@@ -19,16 +19,14 @@ func monitorDirectly() {
 	}()
 
 	for {
-		if coreInstance == nil {
-			time.Sleep(1 * time.Second)
-			continue
-		}
-
-		if coreInstance.CurrentEngine == "xray" {
-			if coreInstance.xrayInstance != nil {
-				monitorXrayLoop(coreInstance.xrayInstance)
-			}
-		} else {
+		c := NewCoreService()
+		c.mu.Lock()
+		isXray := c.CurrentEngine == "xray"
+		xrayRunning := c.xrayInstance != nil
+		c.mu.Unlock()
+		if isXray && xrayRunning {
+			c.monitorXrayTick()
+		} else if !isXray {
 			monitorSingboxLoop()
 		}
 		time.Sleep(1 * time.Second)

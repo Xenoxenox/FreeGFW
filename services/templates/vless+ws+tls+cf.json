@@ -1,0 +1,31 @@
+{
+    "_name": "VLESS WebSocket TLS (Cloudflare)",
+    "_core": "xray",
+    "server": {
+        "type": "vless",
+        "listen": "::",
+        "listen_port": 443,
+        "public_host": "proxy.retriever0324.xyz",
+        "tls": {
+            "enabled": true,
+            "server_name": "proxy.retriever0324.xyz"
+        },
+        "transport": {
+            "type": "ws",
+            "path": "/ws"
+        }
+    },
+    "client": {
+        "type": "vless",
+        "server": "proxy.retriever0324.xyz",
+        "server_port": 443,
+        "tls": {
+            "enabled": true,
+            "server_name": "proxy.retriever0324.xyz"
+        },
+        "transport": {
+            "type": "ws",
+            "path": "/ws"
+        }
+    }
+}

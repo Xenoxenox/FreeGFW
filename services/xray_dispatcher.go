@@ -25,129 +25,44 @@ func NewXrayDispatcher(d routing.Dispatcher, tracker *StatisticsTracker) *XrayDi
 }
 
 func (d *XrayDispatcher) Dispatch(ctx context.Context, dest net.Destination) (*transport.Link, error) {
-	log.Printf("[XrayDispatcher] Dispatch called for dest: %s", dest.String())
+	limiter := d.limiter(ctx)
 	link, err := d.Dispatcher.Dispatch(ctx, dest)
-	if err != nil {
-		return nil, err
+	if err != nil || limiter == nil {
+		return link, err
 	}
-
-	var email string
-	// InboundSourceObject is *protocol.User in some contexts?
-	// According to Xray code:
-	// if u, ok := content.Attributes["InboundUser"]; ok { ... }
-	// Or content.InboundUser but that failed.
-	// Let's use what search said: InboundFromContext
-
-	inbound := session.InboundFromContext(ctx)
-	if inbound == nil {
-		if content := session.ContentFromContext(ctx); content == nil {
-			log.Printf("[XrayDispatcher] ContentFromContext is nil")
-		} else {
-			keys := []string{}
-			for k := range content.Attributes {
-				keys = append(keys, k)
-			}
-			log.Printf("[XrayDispatcher] InboundFromContext is nil. Content Attributes: %v", keys)
-		}
-	} else if inbound.User == nil {
-		log.Printf("[XrayDispatcher] Inbound.User is nil. Source: %v, Tag: %s", inbound.Source, inbound.Tag)
-	} else {
-		email = inbound.User.Email
-		log.Printf("[XrayDispatcher] Found user: %s", email)
-	}
-
-	// FALLBACK DEBUGGING: Log if missing, but do not default to "unknown" yet
-	if email == "" {
-		// Check fallback attributes
-		if content := session.ContentFromContext(ctx); content != nil {
-			if uVal, ok := content.Attributes["InboundUser"]; ok {
-				log.Printf("[XrayDispatcher] Found InboundUser in attributes: %T", uVal)
-			}
-		}
-	} else {
-		log.Printf("[XrayDispatcher] Found user: %s", email)
-	}
-
-	if email == "" {
-		return link, nil
-	}
-
-	limiter := d.tracker.GetLimiterForUser(email)
-
-	if limiter != nil {
-		log.Printf("[XrayDispatcher] Rate limiting user: %s, limit: %.2f", email, limiter.Limit())
-	}
-
-	log.Printf("[XrayDispatcher] Wrapping connection for user: %s", email)
-
-	// We need to construct a new Link that wraps the Reader/Writer
-	newLink := &transport.Link{
-		Reader: link.Reader,
-		Writer: link.Writer,
-	}
-
-	// Wrap Reader (Downlink? Upstream to client?)
-	// Link.Reader is what we read from upstream (remote). Writing to client.
-	// Actually, Dispatch returns a Link to write to outbound and read from outbound.
-	// So Link.Writer is writing to outbound (Uplink). Link.Reader is reading from outbound (Downlink).
-
-	if link.Reader != nil {
-		newLink.Reader = &RateLimitedReader{
-			Reader:  link.Reader,
-			limiter: limiter,
-			ctx:     ctx,
-		}
-	}
-
-	if link.Writer != nil {
-		newLink.Writer = &RateLimitedWriter{
-			Writer:  link.Writer,
-			limiter: limiter,
-			ctx:     ctx,
-		}
-	}
-
-	return newLink, nil
+	limited := *link
+	limitLink(&limited, ctx, limiter)
+	return &limited, nil
 }
 
 func (d *XrayDispatcher) DispatchLink(ctx context.Context, dest net.Destination, link *transport.Link) error {
-	log.Printf("[XrayDispatcher] DispatchLink called for dest: %s", dest.String())
-
-	// Identify user
-	var email string
-	inbound := session.InboundFromContext(ctx)
-	if inbound != nil && inbound.User != nil {
-		email = inbound.User.Email
-		log.Printf("[XrayDispatcher] DispatchLink Found user: %s", email)
-	} else if content := session.ContentFromContext(ctx); content != nil {
-		// Fallback check
-		if uVal, ok := content.Attributes["InboundUser"]; ok {
-			log.Printf("[XrayDispatcher] DispatchLink Found InboundUser in attributes: %T", uVal)
-		}
+	if limiter := d.limiter(ctx); limiter != nil {
+		limitLink(link, ctx, limiter)
 	}
-
-	if email != "" {
-		limiter := d.tracker.GetLimiterForUser(email)
-
-		log.Printf("[XrayDispatcher] Wrapping connection in DispatchLink for user: %s", email)
-
-		if link.Reader != nil {
-			link.Reader = &RateLimitedReader{
-				Reader:  link.Reader,
-				limiter: limiter,
-				ctx:     ctx,
-			}
-		}
-		if link.Writer != nil {
-			link.Writer = &RateLimitedWriter{
-				Writer:  link.Writer,
-				limiter: limiter,
-				ctx:     ctx,
-			}
-		}
-	}
-
 	return d.Dispatcher.DispatchLink(ctx, dest, link)
+}
+
+func (d *XrayDispatcher) limiter(ctx context.Context) *rate.Limiter {
+	inbound := session.InboundFromContext(ctx)
+	if inbound == nil || inbound.User == nil || inbound.User.Email == "" {
+		return nil
+	}
+	limiter := d.tracker.GetLimiterForUser(inbound.User.Email)
+	if limiter != nil {
+		// Xray's Vision raw TCP splice bypasses Link.Reader and Link.Writer.
+		// Value 3 opts this session out without changing unlimited users.
+		inbound.CanSpliceCopy = 3
+	}
+	return limiter
+}
+
+func limitLink(link *transport.Link, ctx context.Context, limiter *rate.Limiter) {
+	if link.Reader != nil {
+		link.Reader = &RateLimitedReader{Reader: link.Reader, limiter: limiter, ctx: ctx}
+	}
+	if link.Writer != nil {
+		link.Writer = &RateLimitedWriter{Writer: link.Writer, limiter: limiter, ctx: ctx}
+	}
 }
 
 // Xray 1.8+ uses Type(), older used something else.

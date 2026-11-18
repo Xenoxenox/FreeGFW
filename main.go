@@ -27,16 +27,16 @@ func main() {
 
 	services.InitSSEHub()
 
+	core := services.NewCoreService()
+	var inited models.Setting
+	if database.DB.Where("key = ?", "inited").Limit(1).Find(&inited).RowsAffected > 0 {
+		if err := core.Boot(); err != nil {
+			log.Println("[Core] committed settings could not start completely; check the panel status")
+		}
+	}
 	services.StartMonitoring()
 	go services.StartSyncLoop()
 	go services.StartCertificateRenewalLoop()
-
-	var inited models.Setting
-	if database.DB.Where("key = ?", "inited").Limit(1).Find(&inited).RowsAffected > 0 {
-		core := services.NewCoreService()
-		core.Refresh()
-		core.Start()
-	}
 
 	distFS, err := fs.Sub(distEmbed, "public")
 	if err != nil {
@@ -90,6 +90,7 @@ func main() {
 			if err := srv.Shutdown(ctx); err != nil {
 				log.Fatal("Server forced to shutdown:", err)
 			}
+			core.Shutdown()
 			return
 
 		case <-services.RestartChan:
@@ -100,10 +101,8 @@ func main() {
 				log.Println("Server shutdown error:", err)
 			}
 
-			core := services.NewCoreService()
-			if core.IsRunning() {
-				core.Refresh()
-				core.Start()
+			if err := core.Reload(); err != nil {
+				log.Println("[Core] certificate reload could not be applied")
 			}
 			// Loop continues, recreating router and server
 		}

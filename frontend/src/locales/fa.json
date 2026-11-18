@@ -87,5 +87,20 @@
   "encrypt_my_connection": "رمزگذاری اتصال من",
   "confirm_skip": "تایید رد کردن",
   "config_failed_check_logs": "پیکربندی ناموفق بود، لطفاً بررسی کنید که آیا وضوح دامنه صحیح است یا خیر، یا لاگ‌های سرور را بررسی کنید.",
-  "enable_cloudflare_warp": "فعال سازی Cloudflare WARP"
+  "enable_cloudflare_warp": "فعال سازی Cloudflare WARP",
+  "home_reality_title": "اتصال مستقیم IPv6",
+  "home_reality_help": "آدرس عمومی IPv6 اختصاص‌یافته به همین سرور را وارد کنید. اتصال اصلی Cloudflare WS/TLS و نام کاربری و رمز عبور مدیریت ذخیره‌شده لازم است. نشانی اشتراک تغییر نمی‌کند؛ با غیرفعال‌سازی فقط اتصال CF باقی می‌ماند.",
+  "home_reality_enable": "فعال‌سازی اتصال مستقیم IPv6",
+  "home_reality_address": "آدرس عمومی IPv6 سرور (هنگام فعال‌سازی الزامی)",
+  "home_reality_port": "درگاه شنود (هنگام فعال‌سازی الزامی)",
+  "home_reality_save": "ذخیره اتصال IPv6",
+  "home_reality_saved": "تنظیمات IPv6 اعمال شد. اشتراک فعلی را در کلاینت به‌روز کنید.",
+  "home_reality_loading": "در حال دریافت وضعیت اتصال",
+  "home_reality_disabled": "غیرفعال",
+  "home_reality_inactive": "فعال است اما اجرا نمی‌شود",
+  "home_reality_degraded": "وضعیت ناقص: اتصال پیکربندی‌شده به‌طور کامل اجرا نمی‌شود",
+  "home_reality_failed": "اعمال تنظیمات اتصال IPv6 ممکن نشد.",
+  "home_reality_restored": "پیکربندی قبلی حفظ یا بازیابی شد.",
+  "home_reality_not_restored": "اتصال قبلی بازیابی نشد. پنل مدیریت در دسترس است؛ برای بازیابی اتصال اصلی CF، IPv6 را غیرفعال کنید.",
+  "home_reality_recovery_unknown": "وضعیت بازیابی نامشخص است. پیش از تلاش مجدد پنل را تازه‌سازی و اتصال را بررسی کنید."
 }

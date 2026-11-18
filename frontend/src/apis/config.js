@@ -33,3 +33,15 @@ export function useUpdateConfigs() {
         method: 'PUT'
     });
 }
+
+/**
+ * Creates a mutation for the independent IPv6 direct connection settings.
+ * @returns {object} Mutation state and trigger accepting enabled/address/port.
+ * @throws {Error} The trigger rejects with a sanitized API error on failure.
+ */
+export function useUpdateHomeReality() {
+    return useTrigger({
+        url: '/configs/home-reality',
+        method: 'PUT'
+    });
+}

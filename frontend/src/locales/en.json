@@ -89,5 +89,20 @@
   "encrypt_my_connection": "Encrypt My Connection",
   "confirm_skip": "Confirm Skip",
   "config_failed_check_logs": "Configuration failed, please check if domain resolution is correct, or check server logs.",
-  "enable_cloudflare_warp": "Enable Cloudflare WARP"
+  "enable_cloudflare_warp": "Enable Cloudflare WARP",
+  "home_reality_title": "IPv6 Direct Connection",
+  "home_reality_help": "Use a public IPv6 address assigned to this server. Requires the Cloudflare WS/TLS primary connection and saved management credentials. Your subscription URL stays the same; disabling restores CF-only service.",
+  "home_reality_enable": "Enable IPv6 direct connection",
+  "home_reality_address": "Server public IPv6 address (required when enabled)",
+  "home_reality_port": "Listen port (required when enabled)",
+  "home_reality_save": "Save IPv6 connection",
+  "home_reality_saved": "IPv6 connection settings applied. Refresh your existing subscription in the client.",
+  "home_reality_loading": "Loading connection status",
+  "home_reality_disabled": "Disabled",
+  "home_reality_inactive": "Enabled but not active",
+  "home_reality_degraded": "Degraded: the configured connection is not fully running",
+  "home_reality_failed": "Unable to apply IPv6 connection settings.",
+  "home_reality_restored": "The previous running configuration was preserved or restored.",
+  "home_reality_not_restored": "The previous connection could not be restored. The management panel remains available; disable IPv6 to recover the CF primary connection.",
+  "home_reality_recovery_unknown": "Recovery status is unknown. Refresh the panel and check the connection before retrying."
 }

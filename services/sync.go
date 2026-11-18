@@ -10,6 +10,8 @@ import (
 	"net"
 	"net/http"
 	"time"
+
+	"gorm.io/gorm"
 )
 
 // syncHTTPClient is a shared HTTP client with connection pool limits.
@@ -47,50 +49,29 @@ func StartSyncLoop() {
 			continue
 		}
 
-		if len(links) == 0 {
-			continue
-		}
-
-		change := false
 		for i := range links {
-			if syncOneLink(&links[i]) {
-				change = true
-			}
-		}
-
-		if change {
-			var inited models.Setting
-			if database.DB.Where("key = ?", "inited").Limit(1).Find(&inited).RowsAffected == 0 {
-				continue
-			}
-
-			core := NewCoreService()
-			if err := core.Refresh(); err != nil {
-				log.Println("[Sync] Refresh failed, skipping Start:", err)
-				continue
-			}
-			core.Start()
+			syncOneLink(&links[i])
 		}
 	}
 }
 
-// syncOneLink performs a single sync request for one link record.
-// It returns true if the remote data changed (ETag mismatch → core should restart).
-// Extracting this into its own function ensures defer runs promptly after each
-// link is processed, preventing file-descriptor leaks from the old loop-level defer.
-func syncOneLink(link *models.Link) (changed bool) {
+// syncOneLink applies authorization changes only after the new core can start.
+func syncOneLink(link *models.Link) {
+	apply := func(updates map[string]interface{}) {
+		if err := NewCoreService().ApplyChange(func(tx *gorm.DB) error {
+			return tx.Model(link).Updates(updates).Error
+		}); err != nil {
+			log.Println("[Sync] could not apply synchronized link")
+		}
+	}
 	myLink, _ := GetMyLink(link.LocalCode)
 	payload := map[string]string{"link": myLink}
 	jsonData, _ := json.Marshal(payload)
 
 	resp, err := syncHTTPClient.Post(link.Link, "application/json", bytes.NewBuffer(jsonData))
 	if err != nil {
-		database.DB.Model(link).Updates(map[string]interface{}{
-			"last_sync_status": "failed",
-			"last_sync_at":     time.Now().Unix(),
-			"error":            err.Error(),
-		})
-		return false
+		database.DB.Model(link).Updates(map[string]interface{}{"last_sync_at": time.Now().Unix(), "error": "Could not reach peer"})
+		return
 	}
 	// defer runs immediately when function returns, preventing leaks
 	defer resp.Body.Close()
@@ -100,7 +81,7 @@ func syncOneLink(link *models.Link) (changed bool) {
 	body, err := io.ReadAll(bodyReader)
 	if err != nil {
 		log.Println("[Sync] Failed to read response body:", err)
-		return false
+		return
 	}
 
 	// Must read body to completion to allow connection reuse in the pool
@@ -119,31 +100,23 @@ func syncOneLink(link *models.Link) (changed bool) {
 
 	if err := json.Unmarshal(body, &data); err != nil {
 		log.Println("[Sync] Failed to unmarshal response:", err)
-		return false
+		return
 	}
 
-	if resp.StatusCode != 200 {
-		database.DB.Model(link).Updates(map[string]interface{}{
-			"last_sync_status": "failed",
-			"last_sync_at":     time.Now().Unix(),
-			"error":            data.Error,
-			// 401 indicates authorization failure, clear cached user/server data
-			"users":  models.JSON(nil),
-			"server": models.JSON(nil),
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		apply(map[string]interface{}{
+			"last_sync_status": "failed", "last_sync_at": time.Now().Unix(),
+			"error": "Peer rejected authorization", "users": nil, "server": nil, "e_tag": nil,
 		})
-		return false
+		return
 	}
-
-	// ETag unchanged, no update needed
-	if link.ETag != nil && *link.ETag == data.ETag {
-		if link.LastSyncStatus != "success" {
-			database.DB.Model(link).Updates(map[string]interface{}{
-				"last_sync_status": "success",
-				"last_sync_at":     time.Now().Unix(),
-				"error":            nil,
-			})
-		}
-		return false
+	if resp.StatusCode != http.StatusOK || !data.Success {
+		database.DB.Model(link).Updates(map[string]interface{}{"last_sync_at": time.Now().Unix(), "error": "Peer did not return a usable response"})
+		return
+	}
+	if link.LastSyncStatus == "success" && link.ETag != nil && *link.ETag == data.ETag {
+		database.DB.Model(link).Updates(map[string]interface{}{"last_sync_at": time.Now().Unix(), "error": nil})
+		return
 	}
 
 	serverBytes, _ := data.Server.MarshalJSON()
@@ -171,7 +144,5 @@ func syncOneLink(link *models.Link) (changed bool) {
 	if data.Title != "" {
 		updates["name"] = data.Title
 	}
-	database.DB.Model(link).Updates(updates)
-
-	return true
+	apply(updates)
 }

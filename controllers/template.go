@@ -83,9 +83,10 @@ func doInit(c *gin.Context, typeName string) {
 		return
 	}
 
-	core := services.NewCoreService()
-	core.Refresh()
-	core.Start()
+	if err := services.NewCoreService().Reload(); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not start the selected template"})
+		return
+	}
 
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }

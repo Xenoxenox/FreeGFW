@@ -11,13 +11,14 @@ import (
 	"freegfw/services"
 	"freegfw/utils"
 	"io/ioutil"
-	"log"
 	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 var (
@@ -42,8 +43,17 @@ func ListLinks(c *gin.Context) {
 }
 
 func DeleteLink(c *gin.Context) {
-	id := c.Param("id")
-	database.DB.Delete(&models.Link{}, id)
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil || id == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid link ID"})
+		return
+	}
+	if err := services.NewCoreService().ApplyChange(func(tx *gorm.DB) error {
+		return tx.Delete(&models.Link{}, id).Error
+	}); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Unable to remove link"})
+		return
+	}
 	c.JSON(http.StatusOK, gin.H{"success": true})
 }
 
@@ -130,30 +140,11 @@ func SwapLink(c *gin.Context) {
 				l.ETag = &etag
 			}
 
-			var existing models.Link
-			if database.DB.Where("local_code = ?", code).Limit(1).Find(&existing).RowsAffected > 0 {
-				l.ID = existing.ID
-			}
-			database.DB.Save(&l)
-
-			// Rebuild and restart the running core so that the synced remote
-			// users (now stored in Link.Users) are injected into the inbound's
-			// user list. Without this, the remote peer's UUIDs stay only in
-			// the DB and the running Xray/sing-box keeps rejecting them with
-			// "invalid request user id" until the container restarts.
-			//
-			// Note: BindLink on the receiving peer doesn't need this because
-			// it creates the Link with status='pending' and relies on
-			// StartSyncLoop, which fires Refresh()+Start() on the first
-			// successful sync. SwapLink writes status='success' directly, so
-			// the sync loop's etag-match path never triggers a restart.
-			core := services.NewCoreService()
-			if err := core.Refresh(); err != nil {
-				log.Println("Failed to refresh core after link swap:", err)
-			}
-			if err := core.HotReloadUsers(); err != nil {
-				log.Println("Hot reload failed after link swap, falling back to restart:", err)
-				core.Restart()
+			if err := services.NewCoreService().ApplyChange(func(tx *gorm.DB) error {
+				return tx.Create(&l).Error
+			}); err != nil {
+				c.JSON(http.StatusInternalServerError, gin.H{"error": "Unable to apply link"})
+				return
 			}
 
 			c.JSON(http.StatusOK, gin.H{"success": true})

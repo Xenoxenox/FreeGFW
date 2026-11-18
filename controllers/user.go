@@ -5,17 +5,20 @@ import (
 	"freegfw/models"
 	"freegfw/services"
 	"freegfw/utils"
-	"log"
+	"net"
 	"net/http"
 	"net/url"
 
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
 	"gopkg.in/yaml.v3"
+	"gorm.io/gorm"
 )
 
 func AddUsers(c *gin.Context) {
@@ -31,8 +34,6 @@ func AddUsers(c *gin.Context) {
 		return
 	}
 
-	log.Printf("AddUsers payload: %+v", payload)
-
 	title := payload.Title
 	if title == "" {
 		title = payload.Name
@@ -45,43 +46,33 @@ func AddUsers(c *gin.Context) {
 		payload.Count = 1
 	}
 
-	if payload.Count > 0 && title != "" {
-		for i := 0; i < payload.Count; i++ {
-			var exists int64
-			database.DB.Model(&models.User{}).Where("username = ?", title).Count(&exists)
-			if exists > 0 {
-				c.JSON(http.StatusBadRequest, gin.H{"error": "Username already exists"})
-				return
-			}
-			user := models.User{
-				Username:   title,
-				UUID:       utils.RandomUUID(),
-				SpeedLimit: payload.SpeedLimit,
-			}
-			if err := database.DB.Create(&user).Error; err != nil {
-				log.Println("Failed to create user in DB:", err)
-				c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-				return
-			}
-		}
-		core := services.NewCoreService()
-		if err := core.Refresh(); err != nil {
-			log.Println("Failed to refresh core:", err)
-		}
-		if err := core.HotReloadUsers(); err != nil {
-			log.Println("Hot reload failed, fallback to restart:", err)
-			core.Restart()
-		}
-	} else {
-		log.Println("Invalid payload: count or title missing")
-		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid payload: count or title/name/username required"})
+	if payload.Count < 1 || payload.Count > 100 || title == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "A username and a count between 1 and 100 are required"})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true})
+	applyUserChange(c, func(tx *gorm.DB) error {
+		for i := range payload.Count {
+			name := title
+			if i > 0 {
+				name += "-" + strconv.Itoa(i+1)
+			}
+			if err := checkUsername(tx, name, 0); err != nil {
+				return err
+			}
+			if err := tx.Create(&models.User{Username: name, UUID: utils.RandomUUID(), SpeedLimit: payload.SpeedLimit}).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func UpdateUser(c *gin.Context) {
-	id := c.Param("id")
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil || id == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
+		return
+	}
 	var payload struct {
 		Username   *string `json:"username"`
 		SpeedLimit *uint64 `json:"speedLimit"`
@@ -91,32 +82,22 @@ func UpdateUser(c *gin.Context) {
 		return
 	}
 
-	var user models.User
-	if err := database.DB.First(&user, id).Error; err != nil {
-		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
-		return
-	}
-
-	if payload.Username != nil && *payload.Username != "" {
-		user.Username = *payload.Username
-	}
-	if payload.SpeedLimit != nil {
-		user.SpeedLimit = *payload.SpeedLimit
-	}
-
-	if err := database.DB.Save(&user).Error; err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
-		return
-	}
-
-	core := services.NewCoreService()
-	core.Refresh()
-	if err := core.HotReloadUsers(); err != nil {
-		log.Println("Hot reload failed, fallback to restart:", err)
-		core.Restart()
-	}
-
-	c.JSON(http.StatusOK, gin.H{"success": true})
+	applyUserChange(c, func(tx *gorm.DB) error {
+		var user models.User
+		if err := tx.First(&user, id).Error; err != nil {
+			return err
+		}
+		if payload.Username != nil && *payload.Username != "" {
+			if err := checkUsername(tx, *payload.Username, user.ID); err != nil {
+				return err
+			}
+			user.Username = *payload.Username
+		}
+		if payload.SpeedLimit != nil {
+			user.SpeedLimit = *payload.SpeedLimit
+		}
+		return tx.Save(&user).Error
+	})
 }
 
 func GetUsers(c *gin.Context) {
@@ -126,42 +107,117 @@ func GetUsers(c *gin.Context) {
 }
 
 func DeleteUser(c *gin.Context) {
-	id := c.Param("id")
-	database.DB.Delete(&models.User{}, id)
-	core := services.NewCoreService()
-	core.Refresh()
-	if err := core.HotReloadUsers(); err != nil {
-		log.Println("Hot reload failed, fallback to restart:", err)
-		core.Restart()
+	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
+	if err != nil || id == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
+		return
 	}
-	c.JSON(http.StatusOK, gin.H{"success": true})
+	applyUserChange(c, func(tx *gorm.DB) error {
+		return tx.Delete(&models.User{}, id).Error
+	})
 }
 
-func GetSubscribe(c *gin.Context) {
-	uuid := c.Param("uuid")
+var errUsernameExists = errors.New("username already exists")
 
-	var user models.User
-	if err := database.DB.Where("uuid = ?", uuid).First(&user).Error; err != nil {
-		c.String(http.StatusNotFound, "")
+func checkUsername(tx *gorm.DB, name string, except uint) error {
+	var count int64
+	if err := tx.Model(&models.User{}).Where("username = ? AND id <> ?", name, except).Count(&count).Error; err != nil {
+		return err
+	}
+	if count != 0 {
+		return errUsernameExists
+	}
+	return nil
+}
+
+func applyUserChange(c *gin.Context, change func(*gorm.DB) error) {
+	err := services.NewCoreService().ApplyChange(change)
+	switch {
+	case err == nil:
+		c.JSON(http.StatusOK, gin.H{"success": true})
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
+	case errors.Is(err, errUsernameExists):
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Username already exists"})
+	default:
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Could not apply user change"})
+	}
+}
+
+// ============================================================================
+// 1. SUBSCRIPTION HTTP RESPONSE
+// ============================================================================
+// GetSubscribe returns the user's committed local endpoints and synchronized peers.
+// UUID is a route parameter; User-Agent selects HTML, Clash YAML or Base64 URIs.
+// Unknown users return 404, an unavailable core returns 503, and read errors return 500.
+func GetSubscribe(c *gin.Context) {
+	c.Header("Cache-Control", "private, no-store")
+	uuid := c.Param("uuid")
+	isClash, isBrowser := subscriptionUserAgent(c.GetHeader("User-Agent"))
+	title := "FreeGFW"
+	var links []string
+	var clashProxies []map[string]interface{}
+	var ipv6Name string
+	err := services.NewCoreService().SubscriptionView(func(primary, secondary map[string]interface{}, publicKey string) error {
+		var user models.User
+		if err := database.DB.Where("uuid = ?", uuid).First(&user).Error; err != nil {
+			return err
+		}
+		var titleSetting models.Setting
+		if err := database.DB.Where("key = ?", "title").Limit(1).Find(&titleSetting).Error; err != nil {
+			return err
+		}
+		if len(titleSetting.Value) > 0 {
+			if err := json.Unmarshal(titleSetting.Value, &title); err != nil {
+				return err
+			}
+		}
+		if isBrowser {
+			return nil
+		}
+		var ipSetting models.Setting
+		if err := database.DB.Where("key = ?", "ip").Limit(1).Find(&ipSetting).Error; err != nil {
+			return err
+		}
+		var localIP string
+		if len(ipSetting.Value) > 0 {
+			if err := json.Unmarshal(ipSetting.Value, &localIP); err != nil {
+				return err
+			}
+		}
+		if localIP == "" {
+			localIP = c.Request.Host
+			if host, _, err := net.SplitHostPort(localIP); err == nil {
+				localIP = host
+			}
+			localIP = strings.Trim(localIP, "[]")
+		}
+		var remoteLinks []models.Link
+		if err := database.DB.Where("last_sync_status = ?", "success").Find(&remoteLinks).Error; err != nil {
+			return err
+		}
+		links, clashProxies, ipv6Name = buildSubscription(user, primary, secondary, publicKey, localIP, title, remoteLinks, isClash)
+		return nil
+	})
+	if err != nil {
+		status := http.StatusInternalServerError
+		if errors.Is(err, services.ErrUnavailable) {
+			status = http.StatusServiceUnavailable
+			// A missing runtime must not turn deleted-user subscription URLs into 503s.
+			var user models.User
+			if lookupErr := database.DB.Where("uuid = ?", uuid).First(&user).Error; errors.Is(lookupErr, gorm.ErrRecordNotFound) {
+				status = http.StatusNotFound
+			} else if lookupErr != nil {
+				status = http.StatusInternalServerError
+			}
+		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			status = http.StatusNotFound
+		}
+		c.String(status, "")
 		return
 	}
 
-	// Browser detection
-	ua := strings.ToLower(c.GetHeader("User-Agent"))
-	isBrowser := strings.Contains(ua, "mozilla") &&
-		!strings.Contains(ua, "clash") &&
-		!strings.Contains(ua, "shadowrocket") &&
-		!strings.Contains(ua, "hiddify") &&
-		!strings.Contains(ua, "stash") &&
-		!strings.Contains(ua, "quantumult")
-
 	if isBrowser {
-		var tS models.Setting
-		database.DB.Where("key = ?", "title").Limit(1).Find(&tS)
-		title := "FreeGFW"
-		if len(tS.Value) > 0 {
-			json.Unmarshal(tS.Value, &title)
-		}
 
 		scheme := "http"
 		if c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https" {
@@ -206,50 +262,51 @@ h1 { font-size: 1.5rem; margin-bottom: 2rem; color: #1a1a1a; font-weight: 700; }
 		return
 	}
 
-	var s models.Setting
-	database.DB.Where("key = ?", "server").Limit(1).Find(&s)
-	// If local server is not configured, we might still have remote links, but proceeding with caution.
-	var localServer map[string]interface{}
-	// Try unmarshal directly or as stringified json
-	if len(s.Value) > 0 {
-		if err := json.Unmarshal(s.Value, &localServer); err != nil {
-			var str string
-			if err2 := json.Unmarshal(s.Value, &str); err2 == nil {
-				json.Unmarshal([]byte(str), &localServer)
-			}
+	if isClash {
+		clashConfig := utils.GenClashConfig(clashProxies, ipv6Name)
+		y, err := yaml.Marshal(clashConfig)
+		if err == nil {
+			c.String(http.StatusOK, string(y))
+			return
 		}
+		c.String(http.StatusInternalServerError, "")
+		return
 	}
 
-	var ipS models.Setting
-	database.DB.Where("key = ?", "ip").Limit(1).Find(&ipS)
-	var localIP string
-	json.Unmarshal(ipS.Value, &localIP)
+	c.String(http.StatusOK, base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n"))))
+}
 
-	var tS models.Setting
-	database.DB.Where("key = ?", "title").Limit(1).Find(&tS)
-	title := "FreeGFW"
-	if len(tS.Value) > 0 {
-		json.Unmarshal(tS.Value, &title)
+// ============================================================================
+// 2. PUBLIC ENDPOINT PROJECTION
+// ============================================================================
+func resolveServerEndpoint(server map[string]interface{}, fallback string) string {
+	if host, ok := server["public_host"].(string); ok && host != "" {
+		return host
 	}
+	return fallback
+}
 
-	if localIP == "" {
-		// Fallback to request host if IP is not set
-		host := c.Request.Host
-		if strings.Contains(host, ":") {
-			host = strings.Split(host, ":")[0]
-		}
-		localIP = host
-	}
+func subscriptionUserAgent(ua string) (isClash, isBrowser bool) {
+	ua = strings.ToLower(ua)
+	isClash = strings.Contains(ua, "clash") || strings.Contains(ua, "mihomo")
+	isBrowser = !isClash && strings.Contains(ua, "mozilla") &&
+		!strings.Contains(ua, "shadowrocket") && !strings.Contains(ua, "hiddify") &&
+		!strings.Contains(ua, "stash") && !strings.Contains(ua, "quantumult")
+	return
+}
 
+func buildSubscription(user models.User, localServer, secondary map[string]interface{}, publicKey, localIP, title string, remoteLinks []models.Link, isClash bool) ([]string, []map[string]interface{}, string) {
+	uuid := user.UUID
 	var links []string
 	var clashProxies []map[string]interface{}
-	isClash := strings.Contains(strings.ToLower(c.GetHeader("User-Agent")), "clash")
-
-	generateLink := func(server map[string]interface{}, ip, titleAlias string) string {
+	nodeNames := map[string]bool{title: true}
+	generateLink := func(server map[string]interface{}, ip, titleAlias, keyFallback string, canonical bool) string {
 		if server == nil {
 			return ""
 		}
+		effectiveIP := resolveServerEndpoint(server, ip)
 		serverType, _ := server["type"].(string)
+		effectiveIP = strings.Trim(effectiveIP, "[]")
 		portVal := server["listen_port"]
 		port := fmt.Sprintf("%v", portVal)
 
@@ -259,7 +316,10 @@ h1 { font-size: 1.5rem; margin-bottom: 2rem; color: #1a1a1a; font-weight: 700; }
 		}
 
 		if isClash {
-			if p := utils.ToClashProxy(server, ip, port, uuid, titleAlias); p != nil {
+			if p := utils.ToClashProxy(server, effectiveIP, port, uuid, titleAlias); p != nil {
+				if reality, ok := p["reality-opts"].(map[string]interface{}); ok && reality["public-key"] == "" {
+					reality["public-key"] = keyFallback
+				}
 				clashProxies = append(clashProxies, p)
 			}
 		}
@@ -275,21 +335,16 @@ h1 { font-size: 1.5rem; margin-bottom: 2rem; color: #1a1a1a; font-weight: 700; }
 			isTLS = true
 			serverName, _ = tlsConfig["server_name"].(string)
 			if serverName == "" {
-				serverName = ip
+				serverName = effectiveIP
 			}
-
 			if reality, ok := tlsConfig["reality"].(map[string]interface{}); ok {
 				if rEnabled, ok := reality["enabled"].(bool); ok && rEnabled {
 					isReality = true
 					if pk, ok := reality["public_key"].(string); ok {
 						realityPub = pk
 					}
-					// If public key is missing in config, try fallback to DB setting?
-					// Only for local node. Remote nodes depend on synced config.
 					if realityPub == "" {
-						var pkS models.Setting
-						database.DB.Where("key = ?", "reality_public_key").Limit(1).Find(&pkS)
-						json.Unmarshal(pkS.Value, &realityPub)
+						realityPub = keyFallback
 					}
 
 					if sids, ok := reality["short_id"].([]interface{}); ok && len(sids) > 0 {
@@ -302,9 +357,9 @@ h1 { font-size: 1.5rem; margin-bottom: 2rem; color: #1a1a1a; font-weight: 700; }
 		}
 
 		// Handle IPv6 formatting for URI authority
-		hostname := ip
-		if strings.Contains(ip, ":") && !strings.HasPrefix(ip, "[") {
-			hostname = "[" + ip + "]"
+		hostname := effectiveIP
+		if strings.Contains(effectiveIP, ":") && !strings.HasPrefix(effectiveIP, "[") {
+			hostname = "[" + effectiveIP + "]"
 		}
 
 		transport, _ := server["transport"].(map[string]interface{})
@@ -334,7 +389,7 @@ h1 { font-size: 1.5rem; margin-bottom: 2rem; color: #1a1a1a; font-weight: 700; }
 			v := map[string]interface{}{
 				"v":    "2",
 				"ps":   titleAlias,
-				"add":  ip,
+				"add":  effectiveIP,
 				"port": port,
 				"id":   uuid,
 				"aid":  "0",
@@ -357,6 +412,29 @@ h1 { font-size: 1.5rem; margin-bottom: 2rem; color: #1a1a1a; font-weight: 700; }
 		case "vless":
 			// vless://uuid@ip:port?security=reality&sni=...&fp=...&type=tcp&headerType=none#title
 			flowVal, _ := server["flow"].(string)
+			if canonical {
+				query := url.Values{"security": {"none"}, "type": {netType}}
+				if isTLS {
+					query.Set("security", "tls")
+					query.Set("sni", serverName)
+					if isReality {
+						query.Set("security", "reality")
+						query.Set("pbk", realityPub)
+						query.Set("sid", realitySid)
+						query.Set("fp", "chrome")
+					}
+					if flowVal != "" {
+						query.Set("flow", flowVal)
+					}
+				}
+				if path != "" {
+					query.Set("path", path)
+				}
+				if host != "" {
+					query.Set("host", host)
+				}
+				return (&url.URL{Scheme: "vless", User: url.User(uuid), Host: net.JoinHostPort(effectiveIP, port), RawQuery: query.Encode(), Fragment: titleAlias}).String()
+			}
 
 			params := []string{}
 			if isTLS {
@@ -434,15 +512,10 @@ h1 { font-size: 1.5rem; margin-bottom: 2rem; color: #1a1a1a; font-weight: 700; }
 
 	// Add local node if configured
 	if localServer != nil {
-		if l := generateLink(localServer, localIP, title); l != "" {
+		if l := generateLink(localServer, localIP, title, publicKey, false); l != "" {
 			links = append(links, l)
 		}
 	}
-
-	// Fetch remote links
-	var remoteLinks []models.Link
-	// We only care about links that have successfully synced
-	database.DB.Where("last_sync_status = ?", "success").Find(&remoteLinks)
 
 	for _, rl := range remoteLinks {
 		var remoteServer map[string]interface{}
@@ -462,21 +535,48 @@ h1 { font-size: 1.5rem; margin-bottom: 2rem; color: #1a1a1a; font-weight: 700; }
 				}
 			}
 
-			if l := generateLink(remoteServer, ip, itemTitle); l != "" {
+			if l := generateLink(remoteServer, ip, itemTitle, "", false); l != "" {
+				nodeNames[itemTitle] = true
 				links = append(links, l)
 			}
 		}
 	}
-
-	if isClash {
-		clashConfig := utils.GenClashConfig(clashProxies)
-		y, err := yaml.Marshal(clashConfig)
-		if err == nil {
-			c.String(http.StatusOK, string(y))
-			return
+	ipv6Name := ""
+	if secondary != nil && localServer != nil && len(links) > 0 {
+		for _, proxy := range clashProxies {
+			if name, ok := proxy["name"].(string); ok {
+				nodeNames[name] = true
+			}
 		}
-		log.Println("Failed to marshal clash config:", err)
+		ipv6Name = uniqueIPv6Name(nodeNames)
+		// The secondary projection owns its public key; never inherit the primary's.
+		if l := generateLink(secondary, "", ipv6Name, "", true); l != "" {
+			links = append(links, l)
+			copy(links[2:], links[1:len(links)-1])
+			links[1] = l
+			if isClash && len(clashProxies) > 1 {
+				p := clashProxies[len(clashProxies)-1]
+				copy(clashProxies[2:], clashProxies[1:len(clashProxies)-1])
+				clashProxies[1] = p
+			}
+		} else {
+			ipv6Name = ""
+		}
 	}
+	return links, clashProxies, ipv6Name
+}
 
-	c.String(http.StatusOK, base64.StdEncoding.EncodeToString([]byte(strings.Join(links, "\n"))))
+func uniqueIPv6Name(used map[string]bool) string {
+	if !used["FreeGFW IPv6"] {
+		return "FreeGFW IPv6"
+	}
+	if !used["FreeGFW IPv6 (local)"] {
+		return "FreeGFW IPv6 (local)"
+	}
+	for n := 2; ; n++ {
+		name := fmt.Sprintf("FreeGFW IPv6 (local %d)", n)
+		if !used[name] {
+			return name
+		}
+	}
 }

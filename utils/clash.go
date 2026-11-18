@@ -4,6 +4,12 @@ import (
 	"fmt"
 )
 
+// ============================================================================
+// 1. PUBLIC NODE CONVERSION
+// ============================================================================
+// ToClashProxy converts a public server projection into a Clash node.
+// It accepts the unbracketed dial address, decimal port, credential and display name;
+// unsupported protocols return nil. It does not return errors.
 func ToClashProxy(server map[string]interface{}, ip, port, uuid, title string) map[string]interface{} {
 	serverType, _ := server["type"].(string)
 
@@ -181,7 +187,13 @@ func ToClashProxy(server map[string]interface{}, ip, port, uuid, title string) m
 	return proxy
 }
 
-func GenClashConfig(proxies []map[string]interface{}) map[string]interface{} {
+// ============================================================================
+// 2. SUBSCRIPTION ROUTING POLICY
+// ============================================================================
+// GenClashConfig builds a subscription from nodes in display order. An empty
+// ipv6Name preserves the single-line policy; otherwise the named local IPv6 node
+// precedes the first (CF) node in a fallback group. It does not return errors.
+func GenClashConfig(proxies []map[string]interface{}, ipv6Name string) map[string]interface{} {
 	proxyNames := make([]string, 0, len(proxies))
 	for _, p := range proxies {
 		if name, ok := p["name"].(string); ok {
@@ -213,8 +225,7 @@ func GenClashConfig(proxies []map[string]interface{}) map[string]interface{} {
 		"MATCH,Proxy",
 	}
 
-	// Construct the full configuration
-	return map[string]interface{}{
+	config := map[string]interface{}{
 		"port":                7890,
 		"socks-port":          7891,
 		"allow-lan":           true,
@@ -225,4 +236,25 @@ func GenClashConfig(proxies []map[string]interface{}) map[string]interface{} {
 		"proxy-groups":        groups,
 		"rules":               rules,
 	}
+	if ipv6Name != "" && len(proxyNames) > 1 {
+		config["ipv6"] = true
+		config["proxy-groups"] = []map[string]interface{}{
+			{
+				"name":    "FreeGFW 线路",
+				"type":    "select",
+				"proxies": append([]string{"FreeGFW 自动"}, proxyNames...),
+			},
+			{
+				"name":     "FreeGFW 自动",
+				"type":     "fallback",
+				"proxies":  []string{ipv6Name, proxyNames[0]},
+				"url":      "https://www.gstatic.com/generate_204",
+				"interval": 60,
+				"timeout":  5000,
+				"lazy":     false,
+			},
+		}
+		config["rules"] = []string{"GEOIP,LAN,DIRECT", "GEOIP,CN,DIRECT", "MATCH,FreeGFW 线路"}
+	}
+	return config
 }

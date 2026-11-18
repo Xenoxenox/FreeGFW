@@ -57,7 +57,10 @@ func (r *RateLimiter) Reset(ip string) {
 }
 
 func SetupRouter(staticFS fs.FS) *gin.Engine {
-	r := gin.Default()
+	r := gin.New()
+	r.Use(gin.LoggerWithConfig(gin.LoggerConfig{Skip: func(c *gin.Context) bool {
+		return strings.HasPrefix(c.Request.URL.Path, "/subscribe/")
+	}}), gin.Recovery())
 
 	indexData, err := fs.ReadFile(staticFS, "index.html")
 	if err != nil {
@@ -87,6 +90,7 @@ func SetupRouter(staticFS fs.FS) *gin.Engine {
 		api.POST("/configs/reset", controllers.ResetConfig)
 		api.POST("/configs/title", controllers.SetTitle)
 		api.PUT("/configs/update", controllers.UpdateConfig)
+		api.PUT("/configs/home-reality", controllers.UpdateHomeReality)
 
 		api.POST("/users", controllers.AddUsers)
 		api.PUT("/users/:id", controllers.UpdateUser)

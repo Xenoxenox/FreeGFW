@@ -89,5 +89,20 @@
   "encrypt_my_connection": "加密我的连接",
   "confirm_skip": "确认跳过",
   "config_failed_check_logs": "配置失败，请检查域名解析是否正确，或查看服务器日志。",
-  "enable_cloudflare_warp": "启用 Cloudflare WARP 出站隧道"
+  "enable_cloudflare_warp": "启用 Cloudflare WARP 出站隧道",
+  "home_reality_title": "IPv6 直连",
+  "home_reality_help": "填写本服务器实际持有的公网 IPv6 地址。需要 Cloudflare WS/TLS 主线路和已保存的管理账号密码。订阅地址不变；关闭后恢复仅 CF 线路。",
+  "home_reality_enable": "启用 IPv6 直连",
+  "home_reality_address": "服务器公网 IPv6 地址（启用时必填）",
+  "home_reality_port": "监听端口（启用时必填）",
+  "home_reality_save": "保存 IPv6 线路",
+  "home_reality_saved": "IPv6 线路设置已应用，请在客户端更新现有订阅。",
+  "home_reality_loading": "正在加载线路状态",
+  "home_reality_disabled": "已关闭",
+  "home_reality_inactive": "已启用但未运行",
+  "home_reality_degraded": "降级：配置的线路未完全运行",
+  "home_reality_failed": "无法应用 IPv6 线路设置。",
+  "home_reality_restored": "原运行配置已保留或恢复。",
+  "home_reality_not_restored": "原线路未能恢复。管理面板仍可用，请关闭 IPv6 以恢复 CF 主线路。",
+  "home_reality_recovery_unknown": "无法确定恢复结果，请刷新面板并检查线路后再重试。"
 }

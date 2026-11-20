@@ -97,6 +97,9 @@ func (c *CoreService) buildXray(db *gorm.DB, server map[string]interface{}, tmpl
 		"inbounds":  inbounds,
 		"outbounds": outbounds,
 	}
+	if hasOutboundTag(outbounds, outboundTagGoogle) {
+		config["routing"] = buildXrayGoogleRouting()
+	}
 	data, err := json.MarshalIndent(config, "", "  ")
 	if err != nil {
 		return err
@@ -203,6 +206,17 @@ func buildXrayInbound(db *gorm.DB, tag string, server map[string]interface{}, cl
 // 2. SHARED OUTBOUNDS AND TRANSPORT
 // ============================================================================
 
+const (
+	// outboundTagDirect labels the default outbound. The name predates WARP:
+	// with WARP enabled it is the Cloudflare wireguard outbound, otherwise plain
+	// freedom. Logs reading ">> direct" therefore do not prove a direct egress.
+	outboundTagDirect = "direct"
+	// outboundTagGoogle is a plain freedom outbound reserved for the Google
+	// family; Google geolocates Cloudflare WARP egress IPs to mainland China,
+	// which breaks region-gated services for every client of the panel.
+	outboundTagGoogle = "google"
+)
+
 func buildXrayOutbounds(db *gorm.DB, allowWarpFallback bool) ([]interface{}, error) {
 	value, err := inboundSetting(db, "warp_enabled")
 	if err != nil {
@@ -212,7 +226,7 @@ func buildXrayOutbounds(db *gorm.DB, allowWarpFallback bool) ([]interface{}, err
 	if len(value) != 0 && json.Unmarshal(value, &enabled) != nil {
 		return nil, fmt.Errorf("%w: invalid WARP setting", InvalidConfig)
 	}
-	freedom := []interface{}{map[string]interface{}{"protocol": "freedom", "tag": "direct"}}
+	freedom := []interface{}{map[string]interface{}{"protocol": "freedom", "tag": outboundTagDirect}}
 	if !enabled {
 		return freedom, nil
 	}
@@ -230,21 +244,78 @@ func buildXrayOutbounds(db *gorm.DB, allowWarpFallback bool) ([]interface{}, err
 		}
 		return nil, fmt.Errorf("%w: WARP account is unavailable", InvalidConfig)
 	}
-	return []interface{}{map[string]interface{}{
-		"protocol": "wireguard",
-		"tag":      "direct",
-		"settings": map[string]interface{}{
-			"secretKey":      account.PrivateKey,
-			"address":        []string{account.LocalAddressV4, account.LocalAddressV6},
-			"domainStrategy": "ForceIPv4",
-			"peers": []interface{}{map[string]interface{}{
-				"publicKey": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
-				"endpoint":  "engage.cloudflareclient.com:2408",
-			}},
-			"reserved": account.Reserved,
-			"mtu":      1280,
+	return []interface{}{
+		map[string]interface{}{
+			"protocol": "wireguard",
+			"tag":      outboundTagDirect,
+			"settings": map[string]interface{}{
+				"secretKey":      account.PrivateKey,
+				"address":        []string{account.LocalAddressV4, account.LocalAddressV6},
+				"domainStrategy": "ForceIPv4",
+				"peers": []interface{}{map[string]interface{}{
+					"publicKey": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
+					"endpoint":  "engage.cloudflareclient.com:2408",
+				}},
+				"reserved": account.Reserved,
+				"mtu":      1280,
+			},
 		},
-	}}, nil
+		map[string]interface{}{"protocol": "freedom", "tag": outboundTagGoogle},
+	}, nil
+}
+
+// googleDirectDomains is the suffix-matched family that must egress from the
+// VPS itself. It covers search, accounts, Ads/CDN scripts, Play, Gmail, Drive,
+// Gemini, NotebookLM, YouTube and its media CDN (googlevideo).
+var googleDirectDomains = []string{
+	"domain:google.com",
+	"domain:google.com.hk",
+	"domain:google.cn",
+	"domain:googleapis.com",
+	"domain:gstatic.com",
+	"domain:googleusercontent.com",
+	"domain:ggpht.com",
+	"domain:googlevideo.com",
+	"domain:youtube.com",
+	"domain:youtube-nocookie.com",
+	"domain:youtu.be",
+	"domain:ytimg.com",
+	"domain:gmail.com",
+	"domain:googlemail.com",
+	"domain:gvt1.com",
+	"domain:gvt2.com",
+	"domain:g.co",
+	"domain:withgoogle.com",
+	"domain:googleadservices.com",
+	"domain:googlesyndication.com",
+	"domain:googletagmanager.com",
+	"domain:google-analytics.com",
+	"domain:recaptcha.net",
+}
+
+// buildXrayGoogleRouting sends googleDirectDomains to the freedom outbound while
+// every other destination keeps using the first outbound (WARP).
+func buildXrayGoogleRouting() map[string]interface{} {
+	return map[string]interface{}{
+		"rules": []interface{}{map[string]interface{}{
+			"type":        "field",
+			"outboundTag": outboundTagGoogle,
+			"domain":      googleDirectDomains,
+		}},
+	}
+}
+
+func hasOutboundTag(outbounds []interface{}, tag string) bool {
+	for _, outbound := range outbounds {
+		entry, ok := outbound.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if entry["tag"] == tag {
+			return true
+		}
+	}
+	return false
 }
 
 func buildXrayTransportSettings(server map[string]interface{}) map[string]interface{} {

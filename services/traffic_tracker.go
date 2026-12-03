@@ -26,8 +26,6 @@ func NewStatisticsTracker(manager *trafficontrol.Manager, outboundManager adapte
 	t := &StatisticsTracker{
 		manager:         manager,
 		outboundManager: outboundManager,
-		userLimits:      limits,
-		limiters:        make(map[string]*rate.Limiter),
 	}
 	t.UpdateLimits(limits)
 	return t
@@ -36,11 +34,13 @@ func NewStatisticsTracker(manager *trafficontrol.Manager, outboundManager adapte
 func (t *StatisticsTracker) UpdateLimits(limits map[string]uint64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.userLimits = limits
-	// Rebuild limiters
-	t.limiters = make(map[string]*rate.Limiter)
+	next := make(map[string]*rate.Limiter, len(limits))
 	for user, limit := range limits {
 		if limit > 0 {
+			if limiter := t.limiters[user]; limiter != nil && t.userLimits[user] == limit {
+				next[user] = limiter
+				continue
+			}
 			burst := int(limit)
 			if burst > 512*1024 {
 				burst = 512 * 1024
@@ -48,9 +48,10 @@ func (t *StatisticsTracker) UpdateLimits(limits map[string]uint64) {
 			if burst < 64*1024 {
 				burst = 64 * 1024
 			}
-			t.limiters[user] = rate.NewLimiter(rate.Limit(limit), burst)
+			next[user] = rate.NewLimiter(rate.Limit(limit), burst)
 		}
 	}
+	t.userLimits, t.limiters = limits, next
 }
 
 func (t *StatisticsTracker) RoutedConnection(ctx context.Context, conn net.Conn, metadata adapter.InboundContext, matchedRule adapter.Rule, matchOutbound adapter.Outbound) net.Conn {

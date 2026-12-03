@@ -8,6 +8,7 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"log"
@@ -181,6 +182,7 @@ func (c *CoreService) applyLocked(change func(*gorm.DB) error, primaryOnly bool)
 	}
 	var candidate *CoreService
 	var previousConfig *xray.Config
+	var applied []vlessAddition
 	switched := false
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		if change != nil {
@@ -204,6 +206,21 @@ func (c *CoreService) applyLocked(change func(*gorm.DB) error, primaryOnly bool)
 		if err != nil {
 			return err
 		}
+		if change != nil {
+			additions, err := planVLESSAdditions(c.xrayInstance, previousConfig, prepared)
+			if err != nil {
+				return err
+			}
+			if len(additions) != 0 {
+				for _, entry := range additions {
+					if err := entry.manager.AddUser(context.Background(), entry.user); err != nil {
+						return err
+					}
+					applied = append(applied, entry)
+				}
+				return nil
+			}
+		}
 		switched = true
 		c.killLocked(false)
 		return candidate.startPrepared(prepared)
@@ -213,6 +230,11 @@ func (c *CoreService) applyLocked(change func(*gorm.DB) error, primaryOnly bool)
 	}
 	if err != nil {
 		restored := c.primaryServer != nil
+		if len(applied) != 0 && undoVLESSAdditions(applied) != nil {
+			// Rebuild the committed configuration if the live rollback failed.
+			c.killLocked(false)
+			switched = true
+		}
 		if switched {
 			candidate.killLocked(false)
 			if recoveryErr := c.startPrepared(previousConfig); recoveryErr != nil {
@@ -231,7 +253,10 @@ func (c *CoreService) applyLocked(change func(*gorm.DB) error, primaryOnly bool)
 	if switched {
 		c.install(candidate)
 	} else {
-		// Non-runtime metadata changes still need to be published after commit.
+		if len(applied) != 0 {
+			c.ConfigContent, c.UserLimits, c.xrayUsers = candidate.ConfigContent, candidate.UserLimits, candidate.xrayUsers
+			c.tracker.UpdateLimits(c.UserLimits)
+		}
 		c.primaryServer, c.homeServer, c.publicKey = candidate.primaryServer, candidate.homeServer, candidate.publicKey
 	}
 	c.degraded = false

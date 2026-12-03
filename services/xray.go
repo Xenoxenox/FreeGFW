@@ -254,7 +254,8 @@ func buildXrayOutbounds(db *gorm.DB, allowWarpFallback bool) ([]interface{}, err
 				"domainStrategy": "ForceIPv4",
 				"peers": []interface{}{map[string]interface{}{
 					"publicKey": "bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=",
-					"endpoint":  "engage.cloudflareclient.com:2408",
+					// Use the known-good IPv4 peer to bypass Xray's endpoint resolver.
+					"endpoint": "162.159.192.1:2408",
 				}},
 				"reserved": account.Reserved,
 				"mtu":      1280,
